@@ -507,6 +507,55 @@ input:focus,select:focus{outline:2px solid rgba(56,189,248,.55);outline-offset:1
             if (Number.isNaN(d.getTime())) return String(raw);
             return new Intl.DateTimeFormat('en-ZA', { timeZone:'Africa/Johannesburg', day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit', hour12:false }).format(d) + ' SAST';
         }
+        // Experimental prediction engine: it only uses statistics explicitly supplied with a fixture.
+        // Fixture-only records are never converted into invented predictions.
+        function readNumber(obj, keys) {
+            const raw = pickField(obj, keys);
+            if (raw === '') return null;
+            const n = Number(raw);
+            return Number.isFinite(n) ? n : null;
+        }
+        function formPoints(raw) {
+            if (Array.isArray(raw)) raw = raw.map(x => typeof x === 'object' ? pickField(x,['result','outcome','status']) : x).join('');
+            if (typeof raw !== 'string') return null;
+            const chars = raw.toUpperCase().replace(/[^WDL]/g, '').slice(0, 10);
+            if (chars.length < 3) return null;
+            return chars.split('').reduce((sum, x) => sum + (x === 'W' ? 3 : x === 'D' ? 1 : 0), 0) / chars.length;
+        }
+        function estimateFootball(m) {
+            const home = m.home_team && typeof m.home_team === 'object' ? m.home_team : {};
+            const away = m.away_team && typeof m.away_team === 'object' ? m.away_team : {};
+            const hf = formPoints(pickField(m,['home_recent_form','home_form','homeForm','home_team_form']) || pickField(home,['recent_form','form']));
+            const af = formPoints(pickField(m,['away_recent_form','away_form','awayForm','away_team_form']) || pickField(away,['recent_form','form']));
+            const hgf = readNumber(m,['home_avg_goals_scored','home_goals_per_game','homeGoalsScoredAvg']) ?? readNumber(home,['avg_goals_scored','goals_per_game']);
+            const agf = readNumber(m,['away_avg_goals_scored','away_goals_per_game','awayGoalsScoredAvg']) ?? readNumber(away,['avg_goals_scored','goals_per_game']);
+            const hga = readNumber(m,['home_avg_goals_conceded','home_goals_conceded_per_game']) ?? readNumber(home,['avg_goals_conceded','goals_conceded_per_game']);
+            const aga = readNumber(m,['away_avg_goals_conceded','away_goals_conceded_per_game']) ?? readNumber(away,['avg_goals_conceded','goals_conceded_per_game']);
+            const evidence = [];
+            if (hf !== null && af !== null) evidence.push('recent form');
+            if ([hgf,agf,hga,aga].every(v => v !== null && v >= 0 && v <= 8)) evidence.push('goals averages');
+            if (evidence.length < 1) return { available:false, reason:'Insufficient verified team statistics — no tip generated.' };
+            let homeEdge = 0;
+            if (hf !== null && af !== null) homeEdge += (hf - af) * 0.48;
+            if ([hgf,agf,hga,aga].every(v => v !== null && v >= 0 && v <= 8)) homeEdge += ((hgf - aga) - (agf - hga)) * 0.22;
+            // A small home advantage is applied only after actual team evidence is present.
+            homeEdge += 0.12;
+            const drawWeight = evidence.length > 1 ? 0.27 : 0.31;
+            const homeRaw = Math.exp(Math.max(-1.5, Math.min(1.5, homeEdge)));
+            const awayRaw = Math.exp(Math.max(-1.5, Math.min(1.5, -homeEdge)));
+            const total = homeRaw + awayRaw;
+            const homeP = (1 - drawWeight) * homeRaw / total;
+            const awayP = (1 - drawWeight) * awayRaw / total;
+            const probs = [{name:'Home win',p:homeP},{name:'Draw',p:drawWeight},{name:'Away win',p:awayP}].sort((a,b)=>b.p-a.p);
+            const confidence = Math.round(probs[0].p * 100);
+            const risk = confidence >= 55 && evidence.length > 1 ? 'Medium' : 'High';
+            let goals = null;
+            if ([hgf,agf,hga,aga].every(v => v !== null && v >= 0 && v <= 8)) {
+                const expected = (hgf + aga + agf + hga) / 2;
+                goals = {label: expected > 2.65 ? 'Over 2.5 lean' : expected < 2.35 ? 'Under 2.5 lean' : 'Goals market unclear', expected:expected.toFixed(1)};
+            }
+            return {available:true,pick:probs[0].name,confidence,risk,evidence:evidence.join(' + '),goals};
+        }
         function renderLiveMatches(items) {
             const grid = document.getElementById('matchesGrid');
             const empty = document.getElementById('emptyState');
@@ -525,11 +574,16 @@ input:focus,select:focus{outline:2px solid rgba(56,189,248,.55);outline-offset:1
                 const score = matchScore(match);
                 const status = matchStatus(match);
                 const time = matchTime(match);
+                const prediction = sport === 'football' ? estimateFootball(match) : {available:false,reason:'Sport-specific statistics are not available for this prediction model yet.'};
+                const predictionHtml = prediction.available
+                  ? `<div class="rounded-xl border border-sky-500/20 bg-sky-500/5 p-3 space-y-1"><p class="text-[10px] uppercase tracking-wider font-bold text-sky-300">Experimental estimate · ${escapeHtml(prediction.risk)} risk</p><p class="text-sm font-bold text-white">${escapeHtml(prediction.pick)} <span class="text-sky-300">${prediction.confidence}%</span></p><p class="text-[10px] text-slate-400">Evidence: ${escapeHtml(prediction.evidence)}${prediction.goals ? ' · '+escapeHtml(prediction.goals.label)+' ('+prediction.goals.expected+' expected goals)' : ''}</p></div>`
+                  : `<div class="rounded-xl border border-slate-800 bg-slate-950/60 p-3"><p class="text-[10px] text-slate-400">${escapeHtml(prediction.reason)}</p></div>`;
                 return `<article class="rounded-2xl bg-slate-900 border border-slate-800 p-4 space-y-3">
                   <div class="flex items-center justify-between gap-2"><span class="text-[10px] uppercase tracking-wider font-extrabold text-sky-300">${escapeHtml(sport)}</span><span class="text-[10px] rounded-full px-2 py-1 bg-slate-800 text-slate-300">${escapeHtml(status)}</span></div>
                   <h3 class="text-sm font-extrabold text-white">${escapeHtml(label)}</h3>
                   <div class="flex items-center justify-between gap-2"><span class="text-xs text-slate-400">${escapeHtml(time)}</span><span class="text-base font-extrabold text-sky-300">${escapeHtml(score)}</span></div>
-                  <p class="text-[10px] text-slate-500">Fixture / score data only · No prediction generated</p>
+                  ${predictionHtml}
+                  <p class="text-[10px] text-slate-500">Estimates are experimental, not guarantees. Powered by SportScore.</p>
                 </article>`;
             }).join('');
         }
@@ -628,4 +682,4 @@ input:focus,select:focus{outline:2px solid rgba(56,189,248,.55);outline-offset:1
     </script>
 </body>
 </html>
-<!-- PitchPulse AI GitHub write-access check: 2026-12-26 -->
+<!-- PitchPulse AI experimental prediction engine added: 2026-12-26 -->
