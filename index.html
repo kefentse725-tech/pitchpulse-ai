@@ -132,7 +132,7 @@ input:focus,select:focus{outline:2px solid rgba(56,189,248,.55);outline-offset:1
         </section>
 
         <section class="rounded-2xl bg-amber-500/5 border border-amber-500/20 p-4">
-            <div class="flex items-start gap-3"><i data-lucide="info" class="w-4 h-4 text-amber-400 mt-0.5 shrink-0"></i><div><p class="text-xs font-bold text-amber-300">Live data connection not configured</p><p class="text-xs text-slate-400 mt-1">This free offline-first build does not invent fixtures or claim AI-generated picks. Use Add pick to track selections. A live multi-sport feed and secure AI analysis require an external data provider and a small server/backend; never paste a private API key into a public HTML file.</p></div></div>
+            <div class="flex items-start gap-3"><i data-lucide="info" class="w-4 h-4 text-amber-400 mt-0.5 shrink-0"></i><div><p class="text-xs font-bold text-sky-300">Live sports data connected</p><p class="text-xs text-slate-400 mt-1">Fixtures and scores are loaded from SportScore for football, basketball, cricket and tennis. Live scores are factual data, not AI betting predictions. Prediction suggestions are not generated unless supported by verified statistics. <a href="https://sportscore.com/" target="_blank" rel="noopener noreferrer" class="text-sky-300 underline">Powered by SportScore</a>.</p></div></div>
         </section>
 
         <!-- Add prediction modal -->
@@ -465,8 +465,75 @@ input:focus,select:focus{outline:2px solid rgba(56,189,248,.55);outline-offset:1
             }
         }
 
-        // Live scanning is intentionally disabled in this standalone client build.
-        // A secure backend is required for live data providers and AI API credentials.
+        // SportScore public sports-data API (no API key; visible attribution required).
+        // This connection fetches fixtures/results only; it does not invent betting tips.
+        const SPORTSCORE_BASE = 'https://sportscore.com/api/widget/matches/';
+        const SPORTS_TO_LOAD = ['football', 'basketball', 'cricket', 'tennis'];
+
+        function pickField(obj, keys) {
+            for (const key of keys) {
+                const value = obj?.[key];
+                if (value !== undefined && value !== null && value !== '') return value;
+            }
+            return '';
+        }
+        function matchLabel(m) {
+            const home = pickField(m, ['home_team_name','homeTeamName','home_name','home','team_home','participant1','localteam']);
+            const away = pickField(m, ['away_team_name','awayTeamName','away_name','away','team_away','participant2','visitorteam']);
+            if (typeof home === 'object') return `${pickField(home,['name','short_name'])} vs ${pickField(away,['name','short_name'])}`;
+            return `${home || 'Home team'} vs ${typeof away === 'object' ? pickField(away,['name','short_name']) : (away || 'Away team')}`;
+        }
+        function matchScore(m) {
+            const home = pickField(m, ['home_score','homeScore','score_home','home_goals']);
+            const away = pickField(m, ['away_score','awayScore','score_away','away_goals']);
+            if (home !== '' || away !== '') return `${home ?? 0} – ${away ?? 0}`;
+            const score = pickField(m, ['score','scores','result']);
+            if (typeof score === 'string') return score;
+            if (score && typeof score === 'object') {
+                const h = pickField(score,['home','home_score']);
+                const a = pickField(score,['away','away_score']);
+                if (h !== '' || a !== '') return `${h} – ${a}`;
+            }
+            return 'Not started';
+        }
+        function matchStatus(m) {
+            const raw = String(pickField(m, ['status','match_status','state','period']) || 'Scheduled');
+            return raw.replace(/[_-]/g, ' ');
+        }
+        function matchTime(m) {
+            const raw = pickField(m, ['start_time','startTime','kickoff','kick_off','date','datetime','scheduled_at']);
+            if (!raw) return 'Time TBC';
+            const d = new Date(raw);
+            if (Number.isNaN(d.getTime())) return String(raw);
+            return new Intl.DateTimeFormat('en-ZA', { timeZone:'Africa/Johannesburg', day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit', hour12:false }).format(d) + ' SAST';
+        }
+        function renderLiveMatches(items) {
+            const grid = document.getElementById('matchesGrid');
+            const empty = document.getElementById('emptyState');
+            const loading = document.getElementById('loadingState');
+            loading.classList.add('hidden');
+            grid.innerHTML = '';
+            if (!items.length) {
+                document.getElementById('emptyTitle').textContent = 'No fixtures returned';
+                document.getElementById('emptyDesc').textContent = 'SportScore responded, but there are no matches in the current feed. Try scanning again later.';
+                empty.classList.remove('hidden');
+                return;
+            }
+            empty.classList.add('hidden');
+            grid.innerHTML = items.map(({sport, match}) => {
+                const label = matchLabel(match);
+                const score = matchScore(match);
+                const status = matchStatus(match);
+                const time = matchTime(match);
+                return `<article class="rounded-2xl bg-slate-900 border border-slate-800 p-4 space-y-3">
+                  <div class="flex items-center justify-between gap-2"><span class="text-[10px] uppercase tracking-wider font-extrabold text-sky-300">${escapeHtml(sport)}</span><span class="text-[10px] rounded-full px-2 py-1 bg-slate-800 text-slate-300">${escapeHtml(status)}</span></div>
+                  <h3 class="text-sm font-extrabold text-white">${escapeHtml(label)}</h3>
+                  <div class="flex items-center justify-between gap-2"><span class="text-xs text-slate-400">${escapeHtml(time)}</span><span class="text-base font-extrabold text-sky-300">${escapeHtml(score)}</span></div>
+                  <p class="text-[10px] text-slate-500">Fixture / score data only · No prediction generated</p>
+                </article>`;
+            }).join('');
+        }
+
         async function scanGlobalFixtures() {
             const loading = document.getElementById('loadingState');
             const emptyState = document.getElementById('emptyState');
@@ -474,16 +541,44 @@ input:focus,select:focus{outline:2px solid rgba(56,189,248,.55);outline-offset:1
             const scanBtn = document.getElementById('scanBtn');
             const scanIcon = document.getElementById('scanIcon');
             const scanText = document.getElementById('scanText');
-            loading.classList.add('hidden');
-            scanBtn.disabled = true; scanIcon.classList.add('animate-spin'); scanText.textContent = 'Checking...';
+            scanBtn.disabled = true; scanIcon.classList.add('animate-spin'); scanText.textContent = 'Scanning...';
+            emptyState.classList.add('hidden');
+            loading.classList.remove('hidden');
             grid.innerHTML = '';
-            document.getElementById('emptyTitle').textContent = 'Live feed not connected';
-            document.getElementById('emptyDesc').textContent = 'No sports-data provider is connected to this standalone build. Add your own selections in Prediction Tracker; no fixtures or tips will be fabricated.';
-            emptyState.classList.remove('hidden');
-            document.getElementById('lastUpdatedBadge').textContent = 'Local tracker mode • SAST (UTC+2)';
-            setTimeout(() => { scanBtn.disabled = false; scanIcon.classList.remove('animate-spin'); scanText.textContent = 'Scan'; if (window.lucide) lucide.createIcons(); }, 450);
+            document.getElementById('lastUpdatedBadge').textContent = 'Fetching live sports data • SAST';
+            try {
+                const responses = await Promise.allSettled(SPORTS_TO_LOAD.map(async sport => {
+                    const url = `${SPORTSCORE_BASE}?sport=${encodeURIComponent(sport)}&limit=15&src=pitchpulse-ai`;
+                    const response = await fetchWithBackoff(url, { headers: { 'Accept':'application/json' } }, 2, 900);
+                    if (!response.ok) throw new Error(`${sport}: HTTP ${response.status}`);
+                    const payload = await response.json();
+                    const matches = Array.isArray(payload) ? payload :
+                        (payload.matches || payload.data?.matches || payload.results || payload.data || []);
+                    if (!Array.isArray(matches)) throw new Error(`${sport}: unexpected response`);
+                    return matches.map(match => ({ sport, match }));
+                }));
+                const all = [];
+                const errors = [];
+                responses.forEach((result, i) => {
+                    if (result.status === 'fulfilled') all.push(...result.value);
+                    else errors.push(SPORTS_TO_LOAD[i]);
+                });
+                renderLiveMatches(all.slice(0, 60));
+                const stamp = new Intl.DateTimeFormat('en-ZA', { timeZone:'Africa/Johannesburg', hour:'2-digit', minute:'2-digit', hour12:false }).format(new Date());
+                document.getElementById('lastUpdatedBadge').textContent = `Updated ${stamp} SAST · ${all.length} fixtures`;
+                if (errors.length) showToast(`Some feeds unavailable: ${errors.join(', ')}`);
+                if (window.lucide) lucide.createIcons();
+            } catch (err) {
+                loading.classList.add('hidden');
+                document.getElementById('emptyTitle').textContent = 'Sports feed unavailable';
+                document.getElementById('emptyDesc').textContent = 'Could not reach SportScore right now. Check your connection and try again. Your saved predictions remain on this device.';
+                emptyState.classList.remove('hidden');
+                document.getElementById('lastUpdatedBadge').textContent = 'Feed unavailable • SAST';
+            } finally {
+                scanBtn.disabled = false; scanIcon.classList.remove('animate-spin'); scanText.textContent = 'Scan';
+                if (window.lucide) lucide.createIcons();
+            }
         }
-
 
         // Device-local prediction tracker (no account or paid API required)
         const PICK_STORAGE_KEY = 'pitchpulse_picks_v1';
